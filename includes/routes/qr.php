@@ -15,11 +15,14 @@ function qr_sign(int $uid, int $window): string
 
 function member_stats(int $uid): array
 {
-    $rows = q('SELECT DATE(entry_time) AS day,
-                      (YEARWEEK(entry_time, 1) = YEARWEEK(CURDATE(), 1)) AS this_week,
-                      (YEARWEEK(entry_time, 1) = YEARWEEK(CURDATE() - INTERVAL 7 DAY, 1)) AS last_week,
-                      TIMESTAMPDIFF(MINUTE, entry_time, exit_time) AS minutes
-               FROM attendance WHERE user_id = ? AND entry_time >= CURDATE() - INTERVAL 60 DAY ORDER BY entry_time DESC', [$uid])->fetchAll();
+    $rows = q("SELECT entry_time::date AS day,
+                      CASE WHEN EXTRACT(ISOYEAR FROM entry_time) = EXTRACT(ISOYEAR FROM CURRENT_DATE)
+                             AND EXTRACT(WEEK FROM entry_time) = EXTRACT(WEEK FROM CURRENT_DATE) THEN 1 ELSE 0 END AS this_week,
+                      CASE WHEN EXTRACT(ISOYEAR FROM entry_time) = EXTRACT(ISOYEAR FROM CURRENT_DATE - INTERVAL '7 days')
+                             AND EXTRACT(WEEK FROM entry_time) = EXTRACT(WEEK FROM CURRENT_DATE - INTERVAL '7 days') THEN 1 ELSE 0 END AS last_week,
+                      CASE WHEN exit_time IS NULL THEN NULL
+                           ELSE FLOOR(EXTRACT(EPOCH FROM (exit_time - entry_time)) / 60)::integer END AS minutes
+               FROM attendance WHERE user_id = ? AND entry_time >= CURRENT_DATE - INTERVAL '60 days' ORDER BY entry_time DESC", [$uid])->fetchAll();
     $s = ['visits_this' => 0, 'visits_last' => 0, 'minutes_this' => 0, 'minutes_last' => 0];
     $days = [];
     $closed = [];
@@ -124,8 +127,8 @@ case 'POST scan':
 case 'GET live':
     require_role('admin');
     out([
-        'inside' => q('SELECT u.name, TIMESTAMPDIFF(MINUTE, a.entry_time, NOW()) AS minutes FROM attendance a JOIN users u ON u.id = a.user_id
-                       WHERE a.exit_time IS NULL AND a.entry_time > NOW() - INTERVAL ' . OPEN_VISIT_HOURS . ' HOUR ORDER BY a.entry_time DESC')->fetchAll(),
-        'today' => (int)q('SELECT COUNT(*) FROM attendance WHERE entry_time >= CURDATE() AND entry_time < CURDATE() + INTERVAL 1 DAY')->fetchColumn(),
+        'inside' => q("SELECT u.name, FLOOR(EXTRACT(EPOCH FROM (LOCALTIMESTAMP - a.entry_time)) / 60)::integer AS minutes FROM attendance a JOIN users u ON u.id = a.user_id
+                       WHERE a.exit_time IS NULL AND a.entry_time > LOCALTIMESTAMP - INTERVAL '" . OPEN_VISIT_HOURS . " hours' ORDER BY a.entry_time DESC")->fetchAll(),
+        'today' => (int)q("SELECT COUNT(*) FROM attendance WHERE entry_time >= CURRENT_DATE AND entry_time < CURRENT_DATE + INTERVAL '1 day'")->fetchColumn(),
     ]);
 }

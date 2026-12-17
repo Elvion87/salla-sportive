@@ -84,8 +84,7 @@ function throttle(string $action, string $key, int $max, int $seconds): int
 {
     $now = time();
     $bucket = hash_hmac('sha256', $action . '|' . $key, app_key());
-    q('INSERT INTO login_attempts (bucket, attempted_at) VALUES (?, ?)', [$bucket, $now]);
-    $id = (int)db()->lastInsertId();
+    $id = insert_id('INSERT INTO login_attempts (bucket, attempted_at) VALUES (?, ?)', [$bucket, $now]);
     $row = q('SELECT COUNT(*) AS n, MIN(attempted_at) AS oldest FROM login_attempts WHERE bucket = ? AND attempted_at > ?', [$bucket, $now - $seconds])->fetch();
     if (random_int(1, 50) === 1) q('DELETE FROM login_attempts WHERE attempted_at < ?', [$now - 86400]);
     if ((int)$row['n'] > $max) {

@@ -27,7 +27,7 @@ function date_filter(string $column, array &$where, array &$params): void
     $from = str($_GET, 'from');
     $to = str($_GET, 'to');
     if (is_date($from)) { $where[] = "$column >= ?"; $params[] = $from; }
-    if (is_date($to)) { $where[] = "$column < ? + INTERVAL 1 DAY"; $params[] = $to; }
+    if (is_date($to)) { $where[] = "$column < CAST(? AS date) + INTERVAL '1 day'"; $params[] = $to; }
 }
 
 switch ("$method $resource") {
@@ -35,34 +35,34 @@ switch ("$method $resource") {
 // ---- Dashboard ---------------------------------------------------------
 case 'GET stats':
     sync_statuses();
-    $m = q('SELECT COALESCE(SUM(end_date >= CURDATE()), 0) AS active,
-                   COALESCE(SUM(end_date < CURDATE()), 0) AS expired,
-                   COALESCE(SUM(end_date IS NULL), 0) AS pending,
-                   COALESCE(SUM(end_date BETWEEN CURDATE() AND CURDATE() + INTERVAL ' . EXPIRING_DAYS . ' DAY), 0) AS expiring
+    $m = q('SELECT COUNT(*) FILTER (WHERE end_date >= CURRENT_DATE) AS active,
+                   COUNT(*) FILTER (WHERE end_date < CURRENT_DATE) AS expired,
+                   COUNT(*) FILTER (WHERE end_date IS NULL) AS pending,
+                   COUNT(*) FILTER (WHERE end_date BETWEEN CURRENT_DATE AND CURRENT_DATE + ' . EXPIRING_DAYS . ') AS expiring
             FROM memberships')->fetch();
     $revenue = q("SELECT COALESCE(SUM(amount), 0) AS total, COUNT(*) AS n FROM payments
-                  WHERE payment_date >= ? AND payment_date < ? + INTERVAL 1 MONTH", [date('Y-m-01'), date('Y-m-01')])->fetch();
+                  WHERE payment_date >= ? AND payment_date < CAST(? AS date) + INTERVAL '1 month'", [date('Y-m-01'), date('Y-m-01')])->fetch();
     out([
         'active' => (int)$m['active'],
         'expired' => (int)$m['expired'],
         'pending' => (int)$m['pending'],
         'expiring' => (int)$m['expiring'],
-        'visits_today' => (int)q('SELECT COUNT(*) FROM attendance WHERE entry_time >= CURDATE() AND entry_time < CURDATE() + INTERVAL 1 DAY')->fetchColumn(),
-        'inside_now' => (int)q('SELECT COUNT(*) FROM attendance WHERE exit_time IS NULL AND entry_time > NOW() - INTERVAL ' . OPEN_VISIT_HOURS . ' HOUR')->fetchColumn(),
+        'visits_today' => (int)q("SELECT COUNT(*) FROM attendance WHERE entry_time >= CURRENT_DATE AND entry_time < CURRENT_DATE + INTERVAL '1 day'")->fetchColumn(),
+        'inside_now' => (int)q("SELECT COUNT(*) FROM attendance WHERE exit_time IS NULL AND entry_time > LOCALTIMESTAMP - INTERVAL '" . OPEN_VISIT_HOURS . " hours'")->fetchColumn(),
         'revenue_month' => $revenue['total'],
         'payments_month' => (int)$revenue['n'],
-        'expiring_list' => q('SELECT u.id, u.name, u.phone, m.end_date, DATEDIFF(m.end_date, CURDATE()) AS days_left, p.name AS plan
+        'expiring_list' => q('SELECT u.id, u.name, u.phone, m.end_date, m.end_date - CURRENT_DATE AS days_left, p.name AS plan
                               FROM memberships m JOIN users u ON u.id = m.user_id LEFT JOIN membership_plans p ON p.id = m.plan_id
-                              WHERE m.end_date BETWEEN CURDATE() AND CURDATE() + INTERVAL ' . EXPIRING_DAYS . ' DAY
+                              WHERE m.end_date BETWEEN CURRENT_DATE AND CURRENT_DATE + ' . EXPIRING_DAYS . '
                               ORDER BY m.end_date, u.name LIMIT 50')->fetchAll(),
         'recent_visits' => q('SELECT a.id, a.user_id, a.entry_time, a.exit_time, u.name FROM attendance a JOIN users u ON u.id = a.user_id
-                              WHERE a.entry_time >= CURDATE() ORDER BY a.entry_time DESC, a.id DESC LIMIT 8')->fetchAll(),
+                              WHERE a.entry_time >= CURRENT_DATE ORDER BY a.entry_time DESC, a.id DESC LIMIT 8')->fetchAll(),
     ]);
 
 // ---- Members -----------------------------------------------------------
 case 'GET members':
     if ($id) {
-        $row = q('SELECT u.id, u.name, u.email, u.phone, u.created_at, (u.password IS NOT NULL) AS has_login,
+        $row = q('SELECT u.id, u.name, u.email, u.phone, u.created_at, CASE WHEN u.password IS NOT NULL THEN 1 ELSE 0 END AS has_login,
                          m.plan_id, m.trainer_id, m.start_date, m.end_date, ' . STATUS_SQL . ' AS status,
                          p.name AS plan, p.price AS plan_price, t.name AS trainer
                   FROM users u JOIN memberships m ON m.user_id = u.id
@@ -82,14 +82,14 @@ case 'GET members':
     $where = ["u.role = 'client'"];
     $params = [];
     if (($s = str($_GET, 'q')) !== '') {
-        $where[] = '(u.name LIKE ? OR u.email LIKE ? OR u.phone LIKE ?)';
+        $where[] = '(u.name ILIKE ? OR u.email ILIKE ? OR u.phone ILIKE ?)';
         array_push($params, like($s), like($s), like($s));
     }
     $where[] = match (str($_GET, 'status')) {
-        'active' => 'm.end_date >= CURDATE()',
-        'expired' => 'm.end_date < CURDATE()',
+        'active' => 'm.end_date >= CURRENT_DATE',
+        'expired' => 'm.end_date < CURRENT_DATE',
         'pending' => 'm.end_date IS NULL',
-        'expiring' => 'm.end_date BETWEEN CURDATE() AND CURDATE() + INTERVAL ' . EXPIRING_DAYS . ' DAY',
+        'expiring' => 'm.end_date BETWEEN CURRENT_DATE AND CURRENT_DATE + ' . EXPIRING_DAYS,
         default => '1 = 1',
     };
     if ($t = int_in($_GET, 'trainer_id')) { $where[] = 'm.trainer_id = ?'; $params[] = $t; }
@@ -100,7 +100,7 @@ case 'GET members':
         'total' => (int)q("SELECT COUNT(*) $from", $params)->fetchColumn(),
         'page' => $page, 'per_page' => $limit,
         'items' => q('SELECT u.id, u.name, u.email, u.phone, m.end_date, m.plan_id, ' . STATUS_SQL . " AS status,
-                             GREATEST(COALESCE(DATEDIFF(m.end_date, CURDATE()), 0), 0) AS days_left, p.name AS plan, t.name AS trainer
+                             GREATEST(COALESCE(m.end_date - CURRENT_DATE, 0), 0) AS days_left, p.name AS plan, t.name AS trainer
                       $from ORDER BY u.id DESC LIMIT $limit OFFSET $offset", $params)->fetchAll(),
     ]);
 
@@ -156,7 +156,7 @@ case 'GET trainers':
     if ($id) {
         $t = q('SELECT id, name, email, phone, specialization, description, created_at FROM trainers WHERE id = ?', [$id])->fetch();
         if (!$t) fail('Trajneri nuk u gjet.', 404);
-        $t['members'] = q('SELECT u.id, u.name, m.end_date, ' . STATUS_SQL . ' AS status, GREATEST(COALESCE(DATEDIFF(m.end_date, CURDATE()), 0), 0) AS days_left
+        $t['members'] = q('SELECT u.id, u.name, m.end_date, ' . STATUS_SQL . ' AS status, GREATEST(COALESCE(m.end_date - CURRENT_DATE, 0), 0) AS days_left
                            FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.trainer_id = ? ORDER BY u.name', [$id])->fetchAll();
         out($t);
     }
@@ -172,8 +172,8 @@ case 'PUT trainers':
     ];
     try {
         if ($method === 'POST') {
-            q('INSERT INTO trainers (name, email, phone, specialization, description) VALUES (?, ?, ?, ?, ?)', $row);
-            out(['id' => (int)db()->lastInsertId()], 201);
+            $trainerId = insert_id('INSERT INTO trainers (name, email, phone, specialization, description) VALUES (?, ?, ?, ?, ?)', $row);
+            out(['id' => $trainerId], 201);
         }
         if (!q('SELECT 1 FROM trainers WHERE id = ?', [$id])->fetchColumn()) fail('Trajneri nuk u gjet.', 404);
         q('UPDATE trainers SET name = ?, email = ?, phone = ?, specialization = ?, description = ? WHERE id = ?', [...$row, $id]);
@@ -190,7 +190,7 @@ case 'DELETE trainers':
 // ---- Plans: prices are data, not code ----------------------------------
 case 'GET plans':
     out(q('SELECT p.id, p.name, p.duration_months, p.price, p.description,
-                  (SELECT COUNT(*) FROM memberships m WHERE m.plan_id = p.id AND m.end_date >= CURDATE()) AS active_members
+                  (SELECT COUNT(*) FROM memberships m WHERE m.plan_id = p.id AND m.end_date >= CURRENT_DATE) AS active_members
            FROM membership_plans p ORDER BY p.duration_months, p.id')->fetchAll());
 
 case 'PUT plans':
@@ -205,7 +205,7 @@ case 'GET payments':
     $where = ['1 = 1'];
     $params = [];
     if (($s = str($_GET, 'q')) !== '') {
-        $where[] = '(u.name LIKE ? OR u.email LIKE ? OR u.phone LIKE ?)';
+        $where[] = '(u.name ILIKE ? OR u.email ILIKE ? OR u.phone ILIKE ?)';
         array_push($params, like($s), like($s), like($s));
     }
     if ($uid = int_in($_GET, 'user_id')) { $where[] = 'y.user_id = ?'; $params[] = $uid; }
@@ -239,7 +239,7 @@ case 'GET attendance':
     $where = ['1 = 1'];
     $params = [];
     if (($s = str($_GET, 'q')) !== '') {
-        $where[] = '(u.name LIKE ? OR u.email LIKE ? OR u.phone LIKE ?)';
+        $where[] = '(u.name ILIKE ? OR u.email ILIKE ? OR u.phone ILIKE ?)';
         array_push($params, like($s), like($s), like($s));
     }
     if ($uid = int_in($_GET, 'user_id')) { $where[] = 'a.user_id = ?'; $params[] = $uid; }
@@ -247,8 +247,8 @@ case 'GET attendance':
     $from = 'FROM attendance a JOIN users u ON u.id = a.user_id WHERE ' . implode(' AND ', $where);
     out([
         'total' => (int)q("SELECT COUNT(*) $from", $params)->fetchColumn(), 'page' => $page, 'per_page' => $limit,
-        'items' => q('SELECT a.id, a.user_id, u.name, a.entry_time, a.exit_time,
-                             (a.exit_time IS NULL AND a.entry_time > NOW() - INTERVAL ' . OPEN_VISIT_HOURS . " HOUR) AS inside
+        'items' => q("SELECT a.id, a.user_id, u.name, a.entry_time, a.exit_time,
+                             CASE WHEN a.exit_time IS NULL AND a.entry_time > LOCALTIMESTAMP - INTERVAL '" . OPEN_VISIT_HOURS . " hours' THEN 1 ELSE 0 END AS inside
                       $from ORDER BY a.entry_time DESC, a.id DESC LIMIT $limit OFFSET $offset", $params)->fetchAll(),
     ]);
 

@@ -40,6 +40,8 @@ check('money accepts a comma', money_field(['a' => '25,5'], 'a', 'x'), '25.50');
 check('array input becomes empty', str(['a' => ['x']], 'a'), '');
 check('impossible date', is_date('2026-02-30'), false);
 check('LIKE wildcards are escaped', like('50%_'), '%50\%\_%');
+check('PostgreSQL unique violation is detected', is_duplicate(new PDOException('duplicate', 23505)), true);
+check('other database errors are not treated as duplicates', is_duplicate(new PDOException('database error', 22000)), false);
 rejects('negative money', fn() => money_field(['a' => '-5'], 'a', 'x'));
 rejects('exponent money', fn() => money_field(['a' => '1e5'], 'a', 'x'));
 rejects('short password', fn() => valid_password('1234567'));

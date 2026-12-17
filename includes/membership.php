@@ -11,7 +11,7 @@ const OPEN_VISIT_HOURS = 6;           // a visit without exit counts as "inside"
 const PAYMENT_METHODS = ['cash', 'bank_transfer', 'card'];
 
 /** Live status. Based on the dates, so it is right even if nobody opened the app for days. */
-const STATUS_SQL = "CASE WHEN m.end_date IS NULL THEN 'pending' WHEN m.end_date < CURDATE() THEN 'expired' ELSE 'active' END";
+const STATUS_SQL = "CASE WHEN m.end_date IS NULL THEN 'pending' WHEN m.end_date < CURRENT_DATE THEN 'expired' ELSE 'active' END";
 
 /**
  * Adds calendar months. 31 January + 1 month is the last day of February,
@@ -54,7 +54,7 @@ function status_for(?string $end): string
 /** Keeps the stored status column in step with the calendar (no cron job needed). */
 function sync_statuses(): void
 {
-    q("UPDATE memberships SET status = 'expired' WHERE status = 'active' AND end_date < CURDATE()");
+    q("UPDATE memberships SET status = 'expired' WHERE status = 'active' AND end_date < CURRENT_DATE");
 }
 
 function days_left(?string $end): int
@@ -68,13 +68,12 @@ function create_client(string $name, string $email, string $phone, ?string $pass
 {
     return transaction(function () use ($name, $email, $phone, $password, $planId, $trainerId): int {
         try {
-            q("INSERT INTO users (name, email, phone, password, role, created_at) VALUES (?, ?, ?, ?, 'client', ?)",
+            $id = insert_id("INSERT INTO users (name, email, phone, password, role, created_at) VALUES (?, ?, ?, ?, 'client', ?)",
                 [$name, $email, $phone, $password === null ? null : password_hash($password, PASSWORD_DEFAULT), date('Y-m-d H:i:s')]);
         } catch (PDOException $e) {
             if (is_duplicate($e)) throw new ApiError('Ky email është i regjistruar tashmë.', 409, ['field' => 'email']);
             throw $e;
         }
-        $id = (int)db()->lastInsertId();
         q("INSERT INTO memberships (user_id, plan_id, trainer_id, status, created_at) VALUES (?, ?, ?, 'pending', ?)", [$id, $planId, $trainerId, date('Y-m-d H:i:s')]);
         return $id;
     });
@@ -138,12 +137,11 @@ function register_payment(int $userId, array $p): array
             }
         }
         $x = extend_membership($m['start_date'], $m['end_date'], $p['payment_date'], (int)$p['plan']['duration_months']);
-        q('INSERT INTO payments (user_id, membership_id, plan_id, amount, payment_method, payment_date,
+        $id = insert_id('INSERT INTO payments (user_id, membership_id, plan_id, amount, payment_method, payment_date,
                                  period_start, period_end, previous_start, previous_end, request_id, created_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
             [$userId, $m['id'], $p['plan']['id'], $p['amount'], $p['payment_method'], $p['payment_date'],
              $x['period_start'], $x['end_date'], $m['start_date'], $m['end_date'], $p['request_id'], date('Y-m-d H:i:s')]);
-        $id = (int)db()->lastInsertId();
         q('UPDATE memberships SET plan_id = ?, start_date = ?, end_date = ?, status = ? WHERE id = ?',
             [$p['plan']['id'], $x['start_date'], $x['end_date'], status_for($x['end_date']), $m['id']]);
         return ['id' => $id, 'name' => $m['name'], 'end_date' => $x['end_date']];
@@ -190,16 +188,16 @@ function assert_may_enter(array $m): void
 
 function last_visit(int $userId): array|false
 {
-    return q('SELECT id, exit_time, TIMESTAMPDIFF(SECOND, entry_time, NOW()) AS since_entry,
-                     TIMESTAMPDIFF(SECOND, COALESCE(exit_time, entry_time), NOW()) AS since_last
+    return q('SELECT id, exit_time,
+                     FLOOR(EXTRACT(EPOCH FROM (LOCALTIMESTAMP - entry_time)))::integer AS since_entry,
+                     FLOOR(EXTRACT(EPOCH FROM (LOCALTIMESTAMP - COALESCE(exit_time, entry_time))))::integer AS since_last
               FROM attendance WHERE user_id = ? ORDER BY entry_time DESC, id DESC LIMIT 1', [$userId])->fetch();
 }
 
 function insert_entry(array $m): int
 {
     $now = date('Y-m-d H:i:s');
-    q('INSERT INTO attendance (user_id, membership_id, entry_time, created_at) VALUES (?, ?, ?, ?)', [$m['user_id'], $m['id'], $now, $now]);
-    return (int)db()->lastInsertId();
+    return insert_id('INSERT INTO attendance (user_id, membership_id, entry_time, created_at) VALUES (?, ?, ?, ?)', [$m['user_id'], $m['id'], $now, $now]);
 }
 
 /** Entry registered by staff. Expired members are refused here, on the server. */

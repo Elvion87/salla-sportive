@@ -25,12 +25,20 @@ function ask(string $question, string $env): string
     return trim((string)fgets(STDIN));
 }
 
+function reset_identity_sequences(): void
+{
+    foreach (['users', 'trainers', 'membership_plans', 'memberships', 'payments', 'attendance', 'login_attempts'] as $table) {
+        q("SELECT setval(pg_get_serial_sequence('$table', 'id'), GREATEST(COALESCE(MAX(id), 1), 1), COUNT(*) > 0) FROM $table");
+    }
+}
+
 try {
     app_key();
     echo 'Database: ' . env('DB_NAME') . ' on ' . env('DB_HOST', '127.0.0.1') . "\n";
 
     $sql = (string)preg_replace('/^\s*--.*$/m', '', (string)file_get_contents(APP_ROOT . '/database/schema.sql'));
     foreach (array_filter(array_map('trim', preg_split('/;\s*(?:\r?\n|$)/', $sql))) as $statement) db()->exec($statement);
+    reset_identity_sequences();
     echo "Tables: ready\n\nAdministrator account\n";
 
     $name = name_field(['name' => ask('  Name', 'ADMIN_NAME')]);

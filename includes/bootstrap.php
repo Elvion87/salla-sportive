@@ -26,24 +26,33 @@ function db(): PDO
 {
     static $pdo = null;
     if ($pdo === null) {
+        if (env('DB_NAME') === '' || env('DB_USER') === '') {
+            throw new RuntimeException('DB_NAME and DB_USER must be set.');
+        }
         $options = [
             PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
             PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
             PDO::ATTR_EMULATE_PREPARES => false,
             PDO::ATTR_TIMEOUT => 8,
         ];
+        $dsn = sprintf(
+            'pgsql:host=%s;port=%d;dbname=%s',
+            env('DB_HOST', '127.0.0.1'),
+            (int)env('DB_PORT', '5432'),
+            env('DB_NAME')
+        );
         if (env_bool('DB_SSL')) {
-            $options[PDO::MYSQL_ATTR_SSL_CA] = ssl_ca_file();
-            $options[PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT] = true;
+            $dsn .= ';sslmode=verify-full';
+            $ca = env('DB_SSL_CA');
+            if ($ca !== '') $dsn .= ';sslrootcert=' . ssl_ca_file();
         }
         $pdo = new PDO(
-            sprintf('mysql:host=%s;port=%d;dbname=%s;charset=utf8mb4', env('DB_HOST', '127.0.0.1'), (int)env('DB_PORT', '3306'), env('DB_NAME')),
+            $dsn,
             env('DB_USER'),
             env('DB_PASSWORD'),
             $options
         );
-        // CURDATE() and NOW() must agree with PHP, wherever the server is.
-        $pdo->exec("SET time_zone = '" . date('P') . "'");
+        $pdo->exec('SET TIME ZONE ' . $pdo->quote(date_default_timezone_get()));
     }
     return $pdo;
 }
@@ -95,7 +104,13 @@ function transaction(callable $fn): mixed
 
 function is_duplicate(PDOException $e): bool
 {
-    return (int)($e->errorInfo[1] ?? 0) === 1062;
+    return (string)($e->errorInfo[0] ?? $e->getCode()) === '23505';
+}
+
+/** Runs an INSERT ... RETURNING id and returns the generated PostgreSQL id. */
+function insert_id(string $sql, array $params = []): int
+{
+    return (int)q($sql . ' RETURNING id', $params)->fetchColumn();
 }
 
 /** Secret used for signatures and keyed hashes. */

@@ -1,6 +1,6 @@
 <?php
 /**
- * PHP sessions stored in MySQL. Serverless functions have no shared disk, so
+ * PHP sessions stored in PostgreSQL. Serverless functions have no shared disk, so
  * the default file sessions would sign people out at random.
  */
 declare(strict_types=1);
@@ -45,7 +45,7 @@ final class DbSessionHandler implements SessionHandlerInterface, SessionUpdateTi
             return true;
         }
         q('INSERT INTO sessions (id, data, last_activity) VALUES (?, ?, ?)
-           ON DUPLICATE KEY UPDATE data = VALUES(data), last_activity = VALUES(last_activity)', [$this->key($id), $data, time()]);
+           ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, last_activity = EXCLUDED.last_activity', [$this->key($id), $data, time()]);
         return true;
     }
 

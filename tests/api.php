@@ -1,12 +1,13 @@
 <?php
 /**
- * End-to-end test of the HTTP API against a real MySQL/MariaDB server.
+ * End-to-end test of the HTTP API against a PostgreSQL server.
  *
  *   php tests/api.php
  *
  * Uses DB_HOST, DB_PORT, DB_USER and DB_PASSWORD from .env or the environment.
- * The database TEST_DB_NAME (default: salla_test) is dropped and created again,
- * so its name must end in "_test". The web server is started automatically.
+ * TEST_DB_NAME (default: salla_test) must already exist and end in "_test".
+ * Its application tables are dropped and recreated. The web server starts
+ * automatically.
  */
 declare(strict_types=1);
 
@@ -18,11 +19,12 @@ if (!preg_match('/^\w+_test$/', $dbName)) exit("TEST_DB_NAME must end in _test\n
 $port = (int)env('TEST_PORT', '8123');
 $base = "http://127.0.0.1:$port";
 
-$server = new PDO(sprintf('mysql:host=%s;port=%s', env('DB_HOST', '127.0.0.1'), env('DB_PORT', '3306')), env('DB_USER', 'root'), env('DB_PASSWORD'), [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
-$server->exec("DROP DATABASE IF EXISTS `$dbName`");
-$server->exec("CREATE DATABASE `$dbName` CHARACTER SET utf8mb4");
+putenv('DB_NAME=' . $dbName);
+foreach (['sessions', 'login_attempts', 'attendance', 'payments', 'memberships', 'membership_plans', 'trainers', 'users'] as $table) {
+    db()->exec("DROP TABLE IF EXISTS $table CASCADE");
+}
 $vars = [
-    'DB_NAME' => $dbName, 'APP_KEY' => bin2hex(random_bytes(32)), 'ANTHROPIC_API_KEY' => '',
+    'APP_KEY' => bin2hex(random_bytes(32)), 'ANTHROPIC_API_KEY' => '',
     'ADMIN_NAME' => 'Test Admin', 'ADMIN_EMAIL' => 'admin@example.com', 'ADMIN_PASSWORD' => 'admin-pass-1',
 ];
 foreach ($vars as $k => $v) putenv("$k=$v");
@@ -228,10 +230,10 @@ $token = $drenB->call('GET', '/api/qr?resource=token')[1]['token'];
 ok('a code changed to another member is refused', $scan((string)preg_replace('/^SALLA\.\d+/', "SALLA.$era", $token))[0] === 422);
 ok('entry by QR', ($scan($token)[1]['action'] ?? '') === 'entry');
 ok('immediate second scan is refused', $scan($token)[0] === 409);
-q('UPDATE attendance SET entry_time = entry_time - INTERVAL 45 MINUTE WHERE user_id = ?', [$dren]);
+q("UPDATE attendance SET entry_time = entry_time - INTERVAL '45 minutes' WHERE user_id = ?", [$dren]);
 $r = $scan($drenB->call('GET', '/api/qr?resource=token')[1]['token']);
 ok('second scan registers the exit', ($r[1]['action'] ?? '') === 'exit' && $r[1]['minutes'] === 45, $r);
-q('UPDATE attendance SET entry_time = entry_time - INTERVAL 1 HOUR, exit_time = exit_time - INTERVAL 1 HOUR WHERE user_id = ?', [$dren]);
+q("UPDATE attendance SET entry_time = entry_time - INTERVAL '1 hour', exit_time = exit_time - INTERVAL '1 hour' WHERE user_id = ?", [$dren]);
 $set($dren, $day('-40 days'), $day('-2 days'));
 $r = $scan($drenB->call('GET', '/api/qr?resource=token')[1]['token']);
 ok('expired member is refused by the scanner too', $r[0] === 422 && ($r[1]['denied'] ?? false) === true, $r);
@@ -261,7 +263,7 @@ $s = $admin->call('GET', '/api/admin?resource=stats')[1];
 $real = q('SELECT SUM(amount) FROM payments WHERE payment_date >= ?', [date('Y-m-01')])->fetchColumn();
 ok('active 2, expired 1, expiring 1', [$s['active'], $s['expired'], $s['expiring']] === [2, 1, 1], $s);
 ok('revenue of the month', $s['revenue_month'] === $real, $s);
-ok('visits today', $s['visits_today'] === (int)q('SELECT COUNT(*) FROM attendance WHERE DATE(entry_time) = CURDATE()')->fetchColumn(), $s);
+ok('visits today', $s['visits_today'] === (int)q('SELECT COUNT(*) FROM attendance WHERE entry_time::date = CURRENT_DATE')->fetchColumn(), $s);
 
 echo "\nDeleting\n";
 ok('delete member', $admin->call('DELETE', "/api/admin?resource=members&id=$dren")[0] === 200);
