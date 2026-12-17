@@ -42,9 +42,9 @@ function db(): PDO
             env('DB_NAME')
         );
         if (env_bool('DB_SSL')) {
-            $dsn .= ';sslmode=verify-full';
-            $ca = env('DB_SSL_CA');
-            if ($ca !== '') $dsn .= ';sslrootcert=' . ssl_ca_file();
+            // libpq only looks in ~/.postgresql/root.crt, which does not exist
+            // on Vercel, so always name the CA file (custom or system bundle).
+            $dsn .= ';sslmode=verify-full;sslrootcert=' . ssl_ca_file();
         }
         $pdo = new PDO(
             $dsn,
